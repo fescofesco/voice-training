@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -29,6 +31,7 @@ class Exercise {
   final String instruction;
   final int? duration;
   final String? prompt;
+  final String locale; // speech recognition locale
   const Exercise({
     required this.type,
     required this.label,
@@ -36,65 +39,206 @@ class Exercise {
     required this.instruction,
     this.duration,
     this.prompt,
+    this.locale = 'en_US',
   });
 }
 
-const _exercises = [
+// ── Fixed exercises (always in session) ───────────────────────────────────────
+const _warmup = [
   Exercise(
     type: ExType.timer,
-    label: 'Breathing',
-    title: 'Diaphragm Breath',
+    label: 'Atemübung',
+    title: 'Zwerchfellatmung',
     instruction:
-        'Breathe in for 4 counts, hold for 4, out for 8. Place a hand on your belly — it should rise, not your chest.',
+        '4 Sek. einatmen, 4 halten, 8 ausatmen. Hand auf den Bauch — er soll sich heben, nicht die Brust.',
     duration: 60,
   ),
   Exercise(
     type: ExType.timer,
-    label: 'Resonance',
-    title: 'Chest Hum',
+    label: 'Resonanz',
+    title: 'Brustkorb-Summen',
     instruction:
-        'Close your lips and hum a low steady tone. Hand on sternum — feel the vibration. That buzz is your chest resonator.',
+        'Lippen geschlossen, tiefer Ton. Hand auf das Brustbein — die Vibration spüren. Dieses Summen ist dein Resonanzkörper.',
     duration: 30,
   ),
   Exercise(
     type: ExType.speak,
-    label: 'Articulation',
-    title: 'Tongue Twister I',
-    instruction: 'Start slow — every syllable crisp. Then try faster. Clarity before speed.',
-    prompt: 'Red leather yellow leather red leather yellow leather red leather yellow leather',
-  ),
-  Exercise(
-    type: ExType.speak,
-    label: 'Articulation',
-    title: 'Lip and Tip Drill',
+    label: 'Resonanz',
+    title: 'Tiefe Vokale',
     instruction:
-        "Feel your lips and tongue tip on every consonant. Don't let sounds bleed together.",
-    prompt: 'The tip of the tongue the teeth the lips the tip of the tongue the teeth the lips',
+        'Jeden Laut langsam und tief sprechen. Mund weit, Kiefer locker. Vibration in der Brust spüren, nicht im Hals.',
+    prompt: 'Om boom doom room moon loom zoom om boom doom room moon',
+    locale: 'en_US',
   ),
   Exercise(
     type: ExType.speak,
-    label: 'Projection',
-    title: 'Fill the Room',
+    label: 'Resonanz',
+    title: 'Dunkle Sätze',
     instruction:
-        'Imagine speaking to the far end of a large hall. Volume comes from breath, not strain.',
-    prompt: 'I speak with confidence and clarity filling every corner of the room with my voice',
+        'Tief und rund sprechen. Kein Pressen — der Klang kommt aus dem Brustkorb, nicht aus dem Hals.',
+    prompt: 'Der dunkle Donner rollt durch das weite Tal und hallt von den Bergwänden wider',
+    locale: 'de_DE',
   ),
+];
+
+const _projection = [
   Exercise(
     type: ExType.speak,
-    label: 'Projection',
-    title: 'Power Sentence',
-    instruction: 'Land each word with equal weight. No rushing. Last word as strong as the first.',
-    prompt: 'Every word I say lands with power presence and purpose',
+    label: 'Projektion',
+    title: 'Den Raum füllen',
+    instruction:
+        'Stell dir das Ende eines großen Saals vor. Lautstärke kommt vom Atem, nicht aus dem Hals.',
+    prompt: 'Ich spreche mit Kraft und Klarheit und fülle jeden Winkel des Raumes mit meiner Stimme',
+    locale: 'de_DE',
   ),
+];
+
+const _cooldown = [
   Exercise(
     type: ExType.timer,
     label: 'Cooldown',
-    title: 'Gentle Hum',
+    title: 'Sanftes Summen',
     instruction:
-        'A soft easy hum on any comfortable pitch. Loose jaw and lips. Notice vibration in your face.',
+        'Weiches, entspanntes Summen. Kiefer und Lippen locker. Das leichte Kribbeln im Gesicht ist ein gutes Zeichen.',
     duration: 20,
   ),
 ];
+
+// ── Tongue twister pool (4 picked randomly each session) ─────────────────────
+const _twisters = [
+  // German
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Fischers Fritze',
+    instruction: 'Langsam starten, dann Tempo steigern. F- und sch-Laute sauber halten.',
+    prompt: 'Fischers Fritze fischt frische Fische frische Fische fischt Fischers Fritze Fischers Fritze fischt frische Fische frische Fische fischt Fischers Fritze Fischers Fritze fischt frische Fische frische Fische fischt Fischers Fritze',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Brautkleid & Blaukraut',
+    instruction: 'bl- und br-Kombinationen sind der Knackpunkt. Lippen und Zungenspitze bewusst. 3× hintereinander — erst langsam, dann Tempo steigern.',
+    prompt: 'Brautkleid bleibt Brautkleid und Blaukraut bleibt Blaukraut Brautkleid bleibt Brautkleid und Blaukraut bleibt Blaukraut Brautkleid bleibt Brautkleid und Blaukraut bleibt Blaukraut',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Zwetschgenzweige',
+    instruction: 'Z- und sch-Laute wechseln schnell. Ruhig bleiben, jeden Laut formen. 3× hintereinander.',
+    prompt: 'Zwischen zwei Zwetschgenzweigen zwitschern zwei Schwalben Zwischen zwei Zwetschgenzweigen zwitschern zwei Schwalben Zwischen zwei Zwetschgenzweigen zwitschern zwei Schwalben',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Zehn zahme Ziegen',
+    instruction: 'Z-Laute am Wortanfang sauber ansetzen. 3× hintereinander.',
+    prompt: 'Zehn zahme Ziegen zogen zehn Zentner Zucker zum Zwickauer Zollhaus Zehn zahme Ziegen zogen zehn Zentner Zucker zum Zwickauer Zollhaus Zehn zahme Ziegen zogen zehn Zentner Zucker zum Zwickauer Zollhaus',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Der Kaplan',
+    instruction: 'Plosive p und b klar trennen. Lippen aktiv einsetzen. 3× hintereinander.',
+    prompt: 'Der Kaplan klebt Pappplatten Pappplatten klebt der Kaplan Der Kaplan klebt Pappplatten Pappplatten klebt der Kaplan Der Kaplan klebt Pappplatten Pappplatten klebt der Kaplan',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Hemden raus',
+    instruction: 'h-Laute mit Luft ansetzen. Gleichmäßiges Tempo halten. 3× hintereinander.',
+    prompt: 'Hinter Hermann Hannes Haus hängen hundert Hemden raus Hinter Hermann Hannes Haus hängen hundert Hemden raus Hinter Hermann Hannes Haus hängen hundert Hemden raus',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Fliegen fliegen',
+    instruction: 'Gleiche Wörter, verschiedene Rollen. Klar und deutlich bleiben. 3× hintereinander.',
+    prompt: 'Wenn hinter Fliegen Fliegen fliegen fliegen Fliegen Fliegen nach Wenn hinter Fliegen Fliegen fliegen fliegen Fliegen Fliegen nach Wenn hinter Fliegen Fliegen fliegen fliegen Fliegen Fliegen nach',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'In Ulm',
+    instruction: 'Kurz aber tückisch. Jede Silbe ankern, dann Tempo. 3× hintereinander.',
+    prompt: 'In Ulm und um Ulm und um Ulm herum In Ulm und um Ulm und um Ulm herum In Ulm und um Ulm und um Ulm herum',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Schwarze Schafe',
+    instruction: 'sch-Laute vorne im Mund formen. Nicht schlucken. 3× hintereinander.',
+    prompt: 'Schwarze Schafe schafft schwarze Schäfer schwarze Schäfer schaffen schwarze Schafe Schwarze Schafe schafft schwarze Schäfer schwarze Schäfer schaffen schwarze Schafe Schwarze Schafe schafft schwarze Schäfer schwarze Schäfer schaffen schwarze Schafe',
+    locale: 'de_DE',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Zungenbrecher 🇩🇪',
+    title: 'Cottbusser Postkutscher',
+    instruction: 'Lange Komposita sauber sprechen. Jeden Bestandteil formen. 3× hintereinander.',
+    prompt: 'Der Cottbusser Postkutscher putzt den Cottbusser Postkutschkasten Der Cottbusser Postkutscher putzt den Cottbusser Postkutschkasten Der Cottbusser Postkutscher putzt den Cottbusser Postkutschkasten',
+    locale: 'de_DE',
+  ),
+  // English
+  Exercise(
+    type: ExType.speak,
+    label: 'Tongue Twister 🇬🇧',
+    title: 'Red Leather',
+    instruction: 'Start slow — every syllable crisp. Then faster. 3× in a row.',
+    prompt: 'Red leather yellow leather red leather yellow leather Red leather yellow leather red leather yellow leather Red leather yellow leather red leather yellow leather',
+    locale: 'en_US',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Tongue Twister 🇬🇧',
+    title: 'Unique New York',
+    instruction: 'Jaw relaxed, every word clean. 3× in a row.',
+    prompt: 'Unique New York unique New York you know you need unique New York Unique New York unique New York you know you need unique New York Unique New York unique New York you know you need unique New York',
+    locale: 'en_US',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Tongue Twister 🇬🇧',
+    title: 'Peter Piper',
+    instruction: 'Pure p-sounds — lips together, then burst. 3× in a row.',
+    prompt: 'Peter Piper picked a peck of pickled peppers Peter Piper picked a peck of pickled peppers Peter Piper picked a peck of pickled peppers',
+    locale: 'en_US',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Tongue Twister 🇬🇧',
+    title: 'She Sells Seashells',
+    instruction: 's and sh are different — feel the tongue position shift. 3× in a row.',
+    prompt: 'She sells seashells by the seashore the shells she sells are surely seashells She sells seashells by the seashore the shells she sells are surely seashells She sells seashells by the seashore the shells she sells are surely seashells',
+    locale: 'en_US',
+  ),
+  Exercise(
+    type: ExType.speak,
+    label: 'Tongue Twister 🇬🇧',
+    title: 'Betty Botter',
+    instruction: 'b and t alternation — crisp stops on every consonant. 3× in a row.',
+    prompt: 'Betty Botter bought some butter but the butter was bitter so Betty bought better butter Betty Botter bought some butter but the butter was bitter so Betty bought better butter Betty Botter bought some butter but the butter was bitter so Betty bought better butter',
+    locale: 'en_US',
+  ),
+];
+
+// ── Build session: fixed + 4 random twisters ──────────────────────────────────
+List<Exercise> buildSession() {
+  final rng = Random();
+  final pool = List<Exercise>.from(_twisters)..shuffle(rng);
+  return [..._warmup, ...pool.take(4), ..._projection, ..._cooldown];
+}
+
+// kept for reference — not used directly
+const _exercises = <Exercise>[];
 
 // ── Score model ───────────────────────────────────────────────────────────────
 class ExScore {
@@ -168,9 +312,16 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Column(
             children: [
               const SizedBox(height: 24),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: _StreakBadge(streak: _streak),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  _StreakBadge(streak: _streak),
+                  IconButton(
+                    onPressed: () => Navigator.of(context)
+                        .push(MaterialPageRoute(builder: (_) => const SettingsScreen())),
+                    icon: const Icon(Icons.settings_outlined, color: _textDim),
+                  ),
+                ],
               ),
               const Spacer(),
               const Text(
@@ -241,10 +392,11 @@ class SessionScreen extends StatefulWidget {
 class _SessionScreenState extends State<SessionScreen> {
   int _idx = 0;
   final List<ExScore> _scores = [];
+  late final List<Exercise> _session = buildSession();
 
   void _next(ExScore score) {
     _scores.add(score);
-    if (_idx + 1 >= _exercises.length) {
+    if (_idx + 1 >= _session.length) {
       _finish();
       return;
     }
@@ -265,6 +417,8 @@ class _SessionScreenState extends State<SessionScreen> {
       await p.setInt('vt_streak', streak);
       await p.setString('vt_last', today);
     }
+    // Sync to habits sheet (fire-and-forget)
+    _syncToHabitsSheet(p, today, _scores);
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
@@ -272,14 +426,41 @@ class _SessionScreenState extends State<SessionScreen> {
     );
   }
 
+  static Future<void> _syncToHabitsSheet(
+      SharedPreferences p, String today, List<ExScore> scores) async {
+    final url = p.getString('vt_script_url') ?? '';
+    if (url.isEmpty) return;
+    final person = p.getString('vt_person') ?? 'Felix';
+    final speakScores =
+        scores.where((s) => s.pct != null).map((s) => s.pct!).toList();
+    final avgScore = speakScores.isEmpty
+        ? 0
+        : (speakScores.reduce((a, b) => a + b) / speakScores.length).round();
+    try {
+      await http.post(
+        Uri.parse(url),
+        headers: {'Content-Type': 'text/plain'},
+        body: jsonEncode({
+          'action': 'saveDay',
+          'date': today,
+          'person': person,
+          'habits': {'voice_training': true},
+          'voice_training_score': avgScore,
+        }),
+      );
+    } catch (_) {
+      // silently ignore — sheet sync is best-effort
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final ex = _exercises[_idx];
+    final ex = _session[_idx];
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
-            _TopBar(current: _idx, total: _exercises.length),
+            _TopBar(current: _idx, total: _session.length),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
@@ -288,12 +469,14 @@ class _SessionScreenState extends State<SessionScreen> {
                         key: ValueKey('t$_idx'),
                         ex: ex,
                         index: _idx,
+                        total: _session.length,
                         onDone: (done) =>
                             _next(ExScore.timer(label: ex.title, done: done)))
                     : SpeakCard(
                         key: ValueKey('s$_idx'),
                         ex: ex,
                         index: _idx,
+                        total: _session.length,
                         onDone: (pct) =>
                             _next(ExScore.speak(label: ex.title, pct: pct))),
               ),
@@ -346,9 +529,10 @@ class _TopBar extends StatelessWidget {
 // ── Timer card ────────────────────────────────────────────────────────────────
 class TimerCard extends StatefulWidget {
   const TimerCard(
-      {super.key, required this.ex, required this.index, required this.onDone});
+      {super.key, required this.ex, required this.index, required this.total, required this.onDone});
   final Exercise ex;
   final int index;
+  final int total;
   final void Function(bool done) onDone;
   @override
   State<TimerCard> createState() => _TimerCardState();
@@ -393,7 +577,7 @@ class _TimerCardState extends State<TimerCard> {
     final progress = _started ? (_rem / total) : 1.0;
 
     return _Card(children: [
-      _Eyebrow('${widget.index + 1} / ${_exercises.length} — ${widget.ex.label}'),
+      _Eyebrow('${widget.index + 1} / ${widget.total} — ${widget.ex.label}'),
       _Title(widget.ex.title),
       _Instr(widget.ex.instruction),
       const SizedBox(height: 4),
@@ -484,9 +668,10 @@ class _RingPainter extends CustomPainter {
 // ── Speak card ────────────────────────────────────────────────────────────────
 class SpeakCard extends StatefulWidget {
   const SpeakCard(
-      {super.key, required this.ex, required this.index, required this.onDone});
+      {super.key, required this.ex, required this.index, required this.total, required this.onDone});
   final Exercise ex;
   final int index;
+  final int total;
   final void Function(int pct) onDone;
   @override
   State<SpeakCard> createState() => _SpeakCardState();
@@ -537,7 +722,7 @@ class _SpeakCardState extends State<SpeakCard> with TickerProviderStateMixin {
         onResult: _onResult,
         listenFor: const Duration(seconds: 30),
         pauseFor: const Duration(seconds: 3),
-        localeId: 'en_US',
+        localeId: widget.ex.locale,
       );
     }
   }
@@ -593,7 +778,7 @@ class _SpeakCardState extends State<SpeakCard> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     return _Card(children: [
-      _Eyebrow('${widget.index + 1} / ${_exercises.length} — ${widget.ex.label}'),
+      _Eyebrow('${widget.index + 1} / ${widget.total} — ${widget.ex.label}'),
       _Title(widget.ex.title),
       _Instr(widget.ex.instruction),
 
@@ -976,4 +1161,144 @@ class _StreakBadge extends StatelessWidget {
           ],
         ),
       );
+}
+
+// ── Settings screen ───────────────────────────────────────────────────────────
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _urlCtrl = TextEditingController();
+  final _personCtrl = TextEditingController();
+  bool _saved = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final p = await SharedPreferences.getInstance();
+    _urlCtrl.text = p.getString('vt_script_url') ?? '';
+    _personCtrl.text = p.getString('vt_person') ?? 'Felix';
+  }
+
+  Future<void> _save() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('vt_script_url', _urlCtrl.text.trim());
+    await p.setString('vt_person', _personCtrl.text.trim().isEmpty ? 'Felix' : _personCtrl.text.trim());
+    setState(() => _saved = true);
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _saved = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    _personCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 16),
+              Row(children: [
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.arrow_back_ios_new, size: 20, color: _textDim),
+                ),
+                const SizedBox(width: 4),
+                const Text('Settings',
+                    style: TextStyle(fontSize: 20, color: _textMain, fontWeight: FontWeight.w300)),
+              ]),
+              const SizedBox(height: 32),
+              const Text('Habits sheet sync',
+                  style: TextStyle(fontSize: 11, letterSpacing: 1.5, color: _textDim, fontWeight: FontWeight.w500)),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: _card,
+                  border: Border.all(color: _border),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text('Apps Script URL',
+                        style: TextStyle(fontSize: 13, color: _textDim)),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _urlCtrl,
+                      style: const TextStyle(fontSize: 13, color: _textMain),
+                      decoration: InputDecoration(
+                        hintText: 'https://script.google.com/macros/s/…/exec',
+                        hintStyle: TextStyle(color: _textDim.withValues(alpha: 0.5), fontSize: 12),
+                        filled: true,
+                        fillColor: _card2,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('Your name in the sheet',
+                        style: TextStyle(fontSize: 13, color: _textDim)),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _personCtrl,
+                      style: const TextStyle(fontSize: 13, color: _textMain),
+                      decoration: InputDecoration(
+                        hintText: 'Felix',
+                        hintStyle: TextStyle(color: _textDim.withValues(alpha: 0.5)),
+                        filled: true,
+                        fillColor: _card2,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'After each session, voice_training: true and your average score are written to the habits sheet for today.',
+                style: TextStyle(fontSize: 12, color: _textDim, height: 1.5),
+              ),
+              const SizedBox(height: 24),
+              ElevatedButton(
+                onPressed: _save,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _saved ? _ok : _amber,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+                child: Text(_saved ? 'Saved ✓' : 'Save',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
